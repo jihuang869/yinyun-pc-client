@@ -329,13 +329,6 @@ internal sealed class LocalServer
         }
     }
 
-    private static async Task WriteJsonAsync(HttpListenerResponse res, string json, CancellationToken token)
-    {
-        var bytes = Encoding.UTF8.GetBytes(json);
-        res.ContentLength64 = bytes.Length;
-        await res.OutputStream.WriteAsync(bytes, token);
-    }
-
     /// <summary>把 URL 路径映射到本地静态文件</summary>
     private bool TryMapStatic(string path, out string file)
     {
