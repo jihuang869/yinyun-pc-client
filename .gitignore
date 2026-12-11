@@ -1,0 +1,38 @@
+# ===== 构建产物 =====
+bin/
+obj/
+*.pdb
+
+# ===== 发布目录（CI 会重新生成；含每台电脑各自的运行数据，绝不入库）=====
+publish/
+publish-sc/
+# 历史安装包目录，体积大，由 CI / 本地另行生成，不入库
+installer/
+# 注意：源码 wwwroot/ 是要入库的（前端源码），不要忽略
+
+# ===== 每台电脑各自的本地数据 =====
+webview-data/
+cover-cache/
+# config.json 含 NAS 内网地址，每台电脑不同，绝不入库；仓库里只放 config.example.json
+config.json
+!config.example.json
+
+# ===== IDE / 系统 =====
+.vs/
+.vscode/
+*.csproj.user
+*.suo
+*.user
+Thumbs.db
+Desktop.ini
+
+# ===== 临时 / 备份 =====
+*.bak
+*.bak*
+*~
+*.tmp
+*.log
+
+# ===== 自更新临时产物 =====
+build/
+yinyun-update-*/

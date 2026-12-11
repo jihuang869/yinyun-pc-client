@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>浮动播放条</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #18181e; }
+  body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+         display: flex; flex-direction: column; }
+
+  /* 上半：播放控制 */
+  #bar { display: flex; align-items: center; gap: 10px; width: 100%; height: 72px; flex-shrink: 0; padding: 8px 10px;
+         background: #18181e; color: #e8e8ed; cursor: grab; }
+  #cover { width: 46px; height: 46px; border-radius: 10px; object-fit: cover; flex-shrink: 0; background: #2a2a33; }
+  .info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+  #title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+  #artist { font-size: 11px; color: #9a9aa8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+  .prog { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
+  #track { flex: 1; height: 4px; background: #33333d; border-radius: 2px; cursor: pointer; position: relative; }
+  #fill { height: 100%; width: 0%; background: #10b981; border-radius: 2px; transition: width .12s linear; }
+  .time { font-size: 9px; color: #8a8a98; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .btns { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  button { border: 0; background: transparent; color: #c8c8d2; width: 28px; height: 28px; border-radius: 8px;
+           display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  button:hover { background: #2a2a33; color: #ffffff; }
+  #play { width: 34px; height: 34px; border-radius: 50%; background: #10b981; color: #ffffff; }
+  #play:hover { background: #0ea271; }
+  #close { color: #7a7a88; }
+  #close:hover { background: #3a1f24; color: #ff6b6b; }
+  svg { width: 14px; height: 14px; fill: currentColor; }
+  #play svg { width: 15px; height: 15px; }
+
+  /* 下半：一行歌词 —— 当前行在左，下一行在右 */
+  #lyric-row {
+    height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+    padding: 0 14px; border-top: 1px solid #26262e; overflow: hidden; cursor: grab;
+  }
+  .lc-wrap { flex: 0 1 auto; min-width: 0; max-width: 62%; overflow: hidden; }
+  #lcur { display: inline-block; white-space: nowrap; font-size: 13px; font-weight: 600;
+          color: #dcdce4; line-height: 1.2; will-change: transform; }
+  #lcur.scrolling {
+    animation-name: lyricScroll; animation-timing-function: linear;
+    animation-iteration-count: infinite; animation-direction: alternate;
+  }
+  #lcur.no-lyric { color: #5c5c6a; font-weight: 400; font-style: italic; }
+  .lc-sep { width: 1px; height: 14px; background: #33333d; flex-shrink: 0; }
+  .ln-wrap { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow: hidden; text-align: left; }
+  #lnext { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+           font-size: 11px; color: #5c5c6a; line-height: 1.2; }
+  @keyframes lyricScroll { 0% { transform: translateX(0); } 100% { transform: translateX(var(--dist, 0px)); } }
+</style>
+</head>
+<body>
+<div id="bar">
+  <img id="cover" src="/_player/assets/logo.svg" alt="">
+  <div class="info">
+    <div id="title">暂无播放</div>
+    <div id="artist">—</div>
+    <div class="prog">
+      <span class="time" id="tcur">0:00</span>
+      <div id="track"><div id="fill"></div></div>
+      <span class="time" id="tdur">0:00</span>
+    </div>
+  </div>
+  <div class="btns">
+    <button id="prev" title="上一首"><svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
+    <button id="play" title="播放 / 暂停"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+    <button id="next" title="下一首"><svg viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg></button>
+  </div>
+  <button id="close" title="关闭浮动条"><svg viewBox="0 0 24 24"><path d="M19 6.4L17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19 12 13.4 17.6 19 19 17.6 13.4 12z"/></svg></button>
+</div>
+
+<div id="lyric-row">
+  <div class="lc-wrap" id="lc-wrap">
+    <span id="lcur" class="no-lyric">♪ 暂无歌词</span>
+  </div>
+  <span class="lc-sep"></span>
+  <div class="ln-wrap">
+    <span id="lnext"></span>
+  </div>
+</div>
+
+<script>
+const PLAY_SVG = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+const PAUSE_SVG = '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+const $ = function (id) { return document.getElementById(id); };
+function fmt(s) { s = Math.floor(s || 0); if (s < 0) s = 0; const m = Math.floor(s / 60), r = s % 60; return m + ':' + (r < 10 ? '0' + r : r); }
+function send(o) { try { if (window.chrome && chrome.webview) chrome.webview.postMessage(o); } catch (e) { } }
+
+let isPlaying = false;
+let cur1 = null;
+let cur2 = null;
+
+// 当前行超长时来回滚动
+function applyScroll() {
+  const wrap = $('lc-wrap'), el = $('lcur');
+  el.classList.remove('scrolling');
+  el.style.animationDuration = '';
+  el.style.removeProperty('--dist');
+  void el.offsetWidth;
+  const dist = el.scrollWidth - wrap.clientWidth;
+  if (dist > 2) {
+    const dur = Math.max(6, dist / 26);
+    el.style.setProperty('--dist', '-' + (dist + 6) + 'px');
+    el.style.animationDuration = dur + 's';
+    el.classList.add('scrolling');
+  }
+  el.style.animationPlayState = isPlaying ? 'running' : 'paused';
+}
+
+window.__onState = function (d) {
+  if (!d) return;
+  $('title').textContent = d.title || '暂无播放';
+  $('artist').textContent = d.artist || '—';
+  if (d.cover) $('cover').src = d.cover;
+  const dur = d.dur || 0, cur = d.cur || 0;
+  $('fill').style.width = (dur > 0 ? Math.min(100, cur / dur * 100) : 0) + '%';
+  $('tcur').textContent = fmt(cur);
+  $('tdur').textContent = fmt(dur);
+  isPlaying = !!d.playing;
+  $('play').innerHTML = isPlaying ? PAUSE_SVG : PLAY_SVG;
+
+  // 当前行（左）
+  const c1 = (d.lyricCur || '').trim();
+  if (cur1 !== c1) {
+    cur1 = c1;
+    const el = $('lcur');
+    el.classList.toggle('no-lyric', !c1);
+    el.textContent = c1 || '♪ 暂无歌词';
+    applyScroll();
+  }
+  $('lcur').style.animationPlayState = isPlaying ? 'running' : 'paused';
+
+  // 下一行（右）
+  const c2 = (d.lyricNext || '').trim();
+  if (cur2 !== c2) {
+    cur2 = c2;
+    $('lnext').textContent = c2;
+  }
+
+  document.title = d.title || '浮动播放条';
+};
+
+if (window.chrome && chrome.webview) {
+  chrome.webview.addEventListener('message', function (e) { window.__onState(e.data); });
+}
+
+$('play').onclick = function () { send({ type: 'cmd', action: 'toggle' }); };
+$('prev').onclick = function () { send({ type: 'cmd', action: 'prev' }); };
+$('next').onclick = function () { send({ type: 'cmd', action: 'next' }); };
+$('close').onclick = function () { send({ type: 'close' }); };
+
+$('track').addEventListener('click', function (e) {
+  const r = $('track').getBoundingClientRect();
+  if (!r.width) return;
+  const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  send({ type: 'cmd', action: 'seek', ratio: ratio });
+});
+
+function beginDrag(e) {
+  if (e.target.closest('button') || e.target.closest('#track')) return;
+  send({ type: 'drag' });
+}
+$('bar').addEventListener('pointerdown', beginDrag);
+$('lyric-row').addEventListener('pointerdown', beginDrag);
+</script>
+</body>
+</html>

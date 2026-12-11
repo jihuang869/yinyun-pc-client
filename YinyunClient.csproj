@@ -1,0 +1,31 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 应用图标：嵌入 exe，任务栏 / 窗口 / 托盘都跟着用 -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- 客户端版本号：CI 打 tag 时通过 -p:Version= 覆盖；前端「关于」页与自更新都读这个值 -->
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 同时拷一份到输出目录，运行时优先用这个（大尺寸更清晰） -->
+    <None Update="app.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 前端整目录纳入发布：dotnet publish 会把 wwwroot/** 带进输出，CI 打包zip才有页面 -->
+    <Content Include="wwwroot\**\*">
+      <Link>wwwroot\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>

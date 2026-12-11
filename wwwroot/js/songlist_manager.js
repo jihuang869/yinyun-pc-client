@@ -1,0 +1,1167 @@
+/**
+ * Song List Manager for Yinyun Web
+ * Handles fetching, rendering and interactions for the "Song List" (Playlist) feature.
+ */
+
+window.SongListManager = (function () {
+    const API_BASE = '/api/v1/player/music';
+    let currentState = {
+        source: 'tx',
+        tagId: '',
+        tagName: '全部分类',
+        sortId: 'hot',
+        sortList: [{ name: '最热', id: 'hot' }], // Default for WY
+        page: 1,
+        total: 0,
+        limit: 30,
+        list: [],
+        tags: [],
+        hotTags: []
+    };
+
+    let detailState = {
+        id: '',
+        source: '',
+        info: null,
+        list: [],
+        page: 1,
+        total: 0,
+        limit: 30
+    };
+
+    // 导入模式：从「我创建的歌单」链接入口进入时，解析完歌单后直接保存为本地歌单，
+    // 而不是打开详情抽屉。true=导入到我的歌单，false=普通打开。
+    let importToMyListMode = false;
+
+    function setImportMode(on) {
+        importToMyListMode = !!on;
+        const title = document.getElementById('external-list-modal-title');
+        const submit = document.getElementById('external-list-modal-submit');
+        if (title) title.textContent = on ? '导入歌单到我的歌单' : '打开分享的歌单';
+        if (submit) submit.textContent = on ? '导入歌单' : '立即打开';
+    }
+
+    // 解析完成后：普通模式打开详情；导入模式保存到「我创建的歌单」
+    function handleParsedDetail(detailInfo, detailList, source) {
+        if (importToMyListMode) {
+            if (typeof window.importDetailAsMyList === 'function') {
+                window.importDetailAsMyList(detailInfo, detailList, source);
+            } else {
+                console.error('[SongList] importDetailAsMyList 不可用');
+                if (window.showToast) window.showToast('error', '导入功能暂不可用');
+            }
+        }
+        // 无论哪种模式，解析成功后都关闭弹窗
+        toggleExternalListModal(false);
+        const inputEl = document.getElementById('external-list-input');
+        if (inputEl) inputEl.value = '';
+    }
+
+    // Initialize
+    async function init() {
+        console.log('[SongList] Initializing...');
+
+        // 优先从缓存读取；无缓存时用 HTML 的默认值（全部平台）
+        const cachedSource = localStorage.getItem('songlist-source-v2');
+        const sourceSelect = document.getElementById('songlist-source');
+        if (cachedSource) {
+            currentState.source = cachedSource;
+            if (sourceSelect) sourceSelect.value = cachedSource;
+        } else if (sourceSelect && sourceSelect.value) {
+            currentState.source = sourceSelect.value;
+        }
+
+        renderSortTabs();
+        await loadTags();
+        loadList();
+
+        // Bind events that might not be in HTML attributes
+        document.addEventListener('click', function (e) {
+            const popup = document.getElementById('tag-selector-popup');
+            const btn = document.getElementById('tag-selector-btn');
+            if (popup && !popup.classList.contains('hidden')) {
+                if (!popup.contains(e.target) && !btn.contains(e.target)) {
+                    toggleTagSelector(false);
+                }
+            }
+        });
+    }
+
+    // --- UI Helpers ---
+
+    function toggleTagSelector(force) {
+        const popup = document.getElementById('tag-selector-popup');
+        const arrow = document.getElementById('tag-arrow');
+        const isHidden = popup.classList.contains('hidden');
+        const show = force !== undefined ? force : isHidden;
+
+        if (show) {
+            popup.classList.remove('hidden');
+            setTimeout(() => {
+                popup.classList.remove('opacity-0', 'translate-y-2');
+                popup.classList.add('opacity-100', 'translate-y-0');
+            }, 10);
+            arrow.style.transform = 'rotate(180deg)';
+            if (currentState.tags.length === 0) loadTags();
+        } else {
+            popup.classList.add('opacity-0', 'translate-y-2');
+            popup.classList.remove('opacity-100', 'translate-y-0');
+            arrow.style.transform = 'rotate(0deg)';
+            setTimeout(() => popup.classList.add('hidden'), 300);
+        }
+    }
+
+    function toggleExternalListModal(show) {
+        const modal = document.getElementById('external-list-modal');
+        const content = document.getElementById('external-list-modal-content');
+        if (show) {
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => {
+                content.classList.remove('scale-95', 'opacity-0');
+                content.classList.add('scale-100', 'opacity-100');
+            }, 10);
+            // Default select current source
+            document.getElementById('external-list-source').value = currentState.source;
+            // Trigger entry check
+            window.SongListManager.onExternalSourceChange();
+        } else {
+            content.classList.remove('scale-100', 'opacity-100');
+            content.classList.add('scale-95', 'opacity-0');
+            setTimeout(() => {
+                modal.classList.remove('flex');
+                modal.classList.add('hidden');
+            }, 300);
+        }
+    }
+
+    function toggleQQInputModal(show) {
+        const modal = document.getElementById('qq-input-modal');
+        const content = document.getElementById('qq-input-modal-content');
+        if (show) {
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => {
+                content.classList.remove('scale-95', 'opacity-0');
+                content.classList.add('scale-100', 'opacity-100');
+            }, 10);
+        } else {
+            content.classList.remove('scale-100', 'opacity-100');
+            content.classList.add('scale-95', 'opacity-0');
+            setTimeout(() => {
+                modal.classList.remove('flex');
+                modal.classList.add('hidden');
+            }, 300);
+        }
+    }
+
+    function toggleUserPlaylistModal(show) {
+        const modal = document.getElementById('user-playlist-modal');
+        const content = document.getElementById('user-playlist-modal-content');
+        if (show) {
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => {
+                content.classList.remove('scale-95', 'opacity-0');
+                content.classList.add('scale-100', 'opacity-100');
+            }, 10);
+        } else {
+            content.classList.remove('scale-100', 'opacity-100');
+            content.classList.add('scale-95', 'opacity-0');
+            setTimeout(() => {
+                modal.classList.remove('flex');
+                modal.classList.add('hidden');
+            }, 300);
+        }
+    }
+
+    // --- Data Fetching ---
+
+    async function loadTags() {
+        const source = currentState.source;
+        if (source === 'all') {
+            // 各平台标签不通用，全部平台模式下不做标签筛选
+            currentState.tags = [];
+            currentState.hotTags = [];
+            currentState.sortList = [];
+            renderSortTabs();
+            renderTags();
+            return;
+        }
+        try {
+            const res = await fetch(`${API_BASE}/songList/tags?source=${source}`);
+            const data = await res.json();
+            currentState.tags = data.tags || [];
+            currentState.hotTags = data.hotTags || [];
+            currentState.sortList = data.sortList || [];
+            if (currentState.sortList.length > 0 && !currentState.sortList.some(opt => String(opt.id) === String(currentState.sortId))) {
+                currentState.sortId = currentState.sortList[0].id;
+            }
+            renderSortTabs();
+            renderTags();
+        } catch (e) {
+            console.error('[SongList] Load tags failed:', e);
+        }
+    }
+
+    async function loadList(page = 1) {
+        currentState.page = page;
+        const { source, tagId, sortId } = currentState;
+        const container = document.getElementById('songlist-container');
+
+        // 「全部平台」：并行拉各平台第一页推荐歌单并合并展示（无法统一分页）
+        if (source === 'all') {
+            container.innerHTML = `
+                <div class="col-span-full py-20 text-center t-text-muted">
+                    <i class="fas fa-spinner fa-spin text-4xl mb-4 text-emerald-500"></i>
+                    <p>正在拉取各平台歌单...</p>
+                </div>
+            `;
+            try {
+                const allSources = ['tx', 'wy', 'kg', 'kw', 'mg'];
+                const results = await Promise.all(allSources.map(s =>
+                    fetch(`${API_BASE}/songList/list?source=${s}&tagId=&sortId=&page=1`)
+                        .then(r => r.json())
+                        .then(d => (d.list || []).map(it => ({ ...it, source: s })))
+                        .catch(() => [])
+                ));
+                currentState.list = results.flat();
+                currentState.total = currentState.list.length;
+                currentState.limit = currentState.list.length || 1;
+                renderList();
+                updatePaginationUI();
+            } catch (e) {
+                console.error('[SongList] Load all sources failed:', e);
+                container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">加载失败: ${e.message}</div>`;
+            }
+            return;
+        }
+
+        container.innerHTML = `
+            <div class="col-span-full py-20 text-center t-text-muted">
+                <i class="fas fa-spinner fa-spin text-4xl mb-4 text-emerald-500"></i>
+                <p>正在拉取 ${source.toUpperCase()} 歌单...</p>
+            </div>
+        `;
+
+        try {
+            const url = `${API_BASE}/songList/list?source=${source}&tagId=${encodeURIComponent(tagId)}&sortId=${encodeURIComponent(sortId)}&page=${page}`;
+            const res = await fetch(url);
+            const data = await res.json();
+
+            currentState.list = data.list || [];
+            currentState.total = data.total || 0;
+            currentState.limit = data.limit || 30;
+
+            renderList();
+            updatePaginationUI();
+        } catch (e) {
+            console.error('[SongList] Load list failed:', e);
+            container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">加载失败: ${e.message}</div>`;
+        }
+    }
+
+    async function loadDetail(id, source, page = 1) {
+        detailState.id = id;
+        detailState.source = source;
+        detailState.page = page;
+
+        const detailView = document.getElementById('songlist-detail-view');
+        const listContainer = document.getElementById('sl-detail-list');
+
+        if (page === 1) {
+            detailView.classList.remove('hidden');
+            setTimeout(() => detailView.classList.remove('translate-x-full'), 10);
+            listContainer.innerHTML = '<div class="flex items-center justify-center py-20"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i></div>';
+
+            // Clear old data to prevent flickering
+            detailState.info = null;
+            detailState.list = [];
+            document.getElementById('sl-detail-name').innerText = '正在加载...';
+            document.getElementById('sl-detail-title').innerText = '加载中...';
+            if (window.setImg) window.setImg('sl-detail-cover', '/_player/assets/logo.svg');
+            else document.getElementById('sl-detail-cover').src = '/_player/assets/logo.svg';
+            document.getElementById('sl-detail-author').innerText = '';
+            document.getElementById('sl-detail-subtitle').innerText = '正在加载歌单详情...';
+            const descEl = document.getElementById('sl-detail-desc');
+            if (descEl) descEl.innerText = '正在拉取详情，请稍后...';
+            const statsEl = document.getElementById('sl-detail-stats');
+            if (statsEl) statsEl.innerHTML = '';
+
+            // Reset header collapse state
+            const header = document.getElementById('sl-detail-header');
+            const icon = document.getElementById('sl-detail-collapse-icon');
+            if (header && icon && header.classList.contains('is-collapsed')) {
+                header.classList.remove('is-collapsed', 'max-h-0', 'opacity-0', 'py-0', 'border-b-0', 'pointer-events-none');
+                header.classList.add('max-h-[1000px]', 'p-4', 'md:p-6', 'border-b');
+                icon.style.transform = 'rotate(0deg)';
+            }
+
+        }
+
+
+        try {
+            const url = `${API_BASE}/songList/detail?source=${source}&id=${encodeURIComponent(id)}&page=${page}`;
+            const res = await fetch(url);
+            const data = await res.json();
+
+            detailState.info = data.info;
+
+            // Normalize IDs to ensure batch operations work correctly
+            const normalizedList = (data.list || []).map((song, idx) => {
+                if (!song.id || song.id === 'undefined') {
+                    song.id = song.songmid || song.songId || song.hash || song.copyrightId || song.mid || song.mediaMid || `sl_${detailState.id}_${idx}`;
+                }
+                return song;
+            });
+
+            if (page === 1) {
+                detailState.list = normalizedList;
+            } else {
+                detailState.list = [...detailState.list, ...normalizedList];
+            }
+            detailState.total = data.total;
+            window.viewingPlaylist = detailState.list; // Sync with global
+
+            // Initialize Unified Search for this context only on first load
+            if (page === 1) {
+                window.ListSearch.init('songlist', {
+                    renderCallback: () => window.SongListManager.renderDetail(),
+                    getList: () => detailState.list
+                });
+            } else if (window.ListSearch && window.ListSearch.state.active && window.ListSearch.state.id === 'songlist') {
+                // If appending more songs while filtering, refresh results
+                window.ListSearch.handleSearch();
+                return; // handleSearch already calls renderDetail
+            }
+
+            renderDetail();
+        } catch (e) {
+            console.error('[SongList] Load detail failed:', e);
+            if (page === 1) {
+                listContainer.innerHTML = `<div class="text-center text-red-500 p-10">加载失败: ${e.message}</div>`;
+            }
+        }
+    }
+
+    // --- 酷狗概念版歌单（本地客户端解析） ---
+    // 概念版分享短链 t1.kugou.com/xxx 或分享页 activity.kugou.com 或 collection ID
+    function isKugouConceptLink(text) {
+        const s = String(text || '').toLowerCase();
+        return s.indexOf('collection_') === 0
+            || s.indexOf('t1.kugou.com') >= 0
+            || s.indexOf('t.kugou.com') >= 0
+            || (s.indexOf('activity.kugou.com') >= 0 && s.indexOf('global_specialid') >= 0);
+    }
+
+    // 酷狗正式版：纯数字 ID / special 页链接 → 后端要求 id_xxx 格式
+    function parseKugouFormalId(text) {
+        const s = String(text || '').trim();
+        if (/^id_\d+$/i.test(s)) return s;
+        if (/^\d{5,}$/.test(s)) return 'id_' + s;
+        let m;
+        if ((m = s.match(/special\/single\/(\d+)/i))) return 'id_' + m[1];
+        if ((m = s.match(/[?&]specialid=(\d+)/i))) return 'id_' + m[1];
+        if ((m = s.match(/plist\/list\/(\d+)/i))) return 'id_' + m[1];
+        if ((m = s.match(/share\/song\/(\d+)/i))) return 'id_' + m[1];
+        if ((m = s.match(/songlist\/(\d+)/i))) return 'id_' + m[1];
+        return '';
+    }
+
+    // 拆分多个链接：按换行/中英文逗号/分号，并从整段文案里提取多个 URL
+    function splitImportLinks(raw) {
+        const parts = String(raw || '').split(/[\n\r，,；;]+/).map(s => s.trim()).filter(Boolean);
+        const out = [];
+        for (const p of parts) {
+            const urls = p.match(/https?:\/\/[^\s，,。；;]+/g);
+            if (urls && urls.length > 1) out.push(...urls);
+            else out.push(p);
+        }
+        // 只保留"看起来像链接或 ID"的项，过滤掉分享文案里的普通文字
+        return out.map(s => s.trim()).filter(s =>
+            /^https?:\/\//i.test(s) ||
+            /^\d{5,}$/.test(s) ||
+            /^id_\d+$/i.test(s) ||
+            /^collection_/i.test(s) ||
+            /^[A-Za-z0-9]{6,12}$/.test(s)
+        );
+    }
+
+    // 解析单个链接 → { name, list }（只解析，不保存）
+    async function fetchOnePlaylist(link, source) {
+        if (source === 'kg' && isKugouConceptLink(link)) {
+            const resp = await fetch('/_kugou/list?id=' + encodeURIComponent(link));
+            const data = await resp.json();
+            if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+            return { name: (data.info || {}).name || '酷狗概念版歌单', list: data.list || [] };
+        }
+        if (source === 'kg' && /gcid_/i.test(link)) throw new Error('新版 gcid 链接仅支持前 10 首预览');
+
+        let id = link;
+        if (source === 'kg') {
+            const f = parseKugouFormalId(link);
+            if (f) id = f;
+        }
+        const headers = (typeof getUserAuthHeaders === 'function') ? getUserAuthHeaders() : {};
+        const resp = await fetch(`${API_BASE}/songList/detail?source=${source}&id=${encodeURIComponent(id)}&page=1`, { headers });
+        const data = await resp.json();
+        if (!resp.ok || (data && data.error)) throw new Error((data && data.error) || ('HTTP ' + resp.status));
+        return { name: (data.info || {}).name || '歌单', list: data.list || [] };
+    }
+
+    // 批量导入：多个歌单按链接顺序合并为一个歌单
+    async function importMultiplePlaylists(links, source) {
+        const toast = window.showToast || function () { };
+        let merged = [];
+        const names = [];
+        let fail = 0;
+
+        for (let i = 0; i < links.length; i++) {
+            toast('info', `正在解析第 ${i + 1}/${links.length} 个歌单…`);
+            try {
+                const one = await fetchOnePlaylist(links[i], source);
+                if (one.list && one.list.length) {
+                    merged = merged.concat(one.list);   // 保持链接顺序
+                    names.push(one.name);
+                } else {
+                    fail++;
+                }
+            } catch (e) {
+                fail++;
+                console.warn('[BatchImport] 跳过', links[i], e);
+            }
+        }
+
+        if (!merged.length) {
+            toast('error', '这些链接都没解析出歌曲');
+            return;
+        }
+
+        const name = names.length > 1 ? `${names[0]} 等${names.length}个歌单` : (names[0] || '合并歌单');
+        toast('success', `已合并 ${names.length} 个歌单，共 ${merged.length} 首${fail ? `（${fail} 个失败）` : ''}`);
+        handleParsedDetail({ name: name }, merged, source);
+    }
+
+    async function openKugouConceptList(input, source) {
+        // 酷狗新版 gcid 链接：页面只公开前 10 首预览，没有可用的完整列表接口
+        if (/gcid_/i.test(String(input || ''))) {
+            const msg = '这是酷狗新版歌单链接，只能读取前 10 首预览，无法导入完整歌单。请在酷狗 App 内打开该歌单 → 右上角分享 → 复制链接，用生成的短链接（t1.kugou.com/…）导入。';
+            if (window.showToast) window.showToast('error', msg);
+            else alert(msg);
+            return;
+        }
+
+        // 导入模式：只解析数据，完成后交给 handleParsedDetail 保存为本地歌单
+        const asImport = importToMyListMode;
+
+        const detailView = document.getElementById('songlist-detail-view');
+        const listContainer = document.getElementById('sl-detail-list');
+
+        // 导入模式不打开详情抽屉，只解析数据
+        if (!asImport) {
+            // 显示详情抽屉 + loading（复用 loadDetail 的初始化）
+            detailView.classList.remove('hidden');
+            setTimeout(() => detailView.classList.remove('translate-x-full'), 10);
+            listContainer.innerHTML = '<div class="flex items-center justify-center py-20"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i><p class="mt-4 t-text-muted">正在解析酷狗概念版歌单...</p></div>';
+            const nameEl = document.getElementById('sl-detail-name');
+            if (nameEl) nameEl.innerText = '正在加载...';
+            const subEl = document.getElementById('sl-detail-subtitle');
+            if (subEl) subEl.innerText = '正在解析概念版歌单...';
+        }
+        detailState.info = null;
+        detailState.list = [];
+        detailState.id = input;
+        detailState.source = source;
+        detailState.page = 1;
+
+        try {
+            const resp = await fetch('/_kugou/list?id=' + encodeURIComponent(input));
+            const data = await resp.json();
+            if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+
+            const detailInfo = data.info || { name: '酷狗概念版歌单' };
+            const normalizedList = (data.list || []).map((song, idx) => {
+                if (!song.id || song.id === 'undefined') {
+                    song.id = song.songmid || song.hash || `kg_${idx}`;
+                }
+                song.source = song.source || 'kg';
+                return song;
+            });
+
+            if (asImport) {
+                handleParsedDetail(detailInfo, normalizedList, source);
+                return;
+            }
+
+            detailState.info = detailInfo;
+            detailState.list = normalizedList;
+            detailState.total = data.total || normalizedList.length;
+            window.viewingPlaylist = detailState.list;
+
+            if (window.ListSearch) {
+                window.ListSearch.init('songlist', {
+                    renderCallback: () => window.SongListManager.renderDetail(),
+                    getList: () => detailState.list
+                });
+            }
+            renderDetail();
+        } catch (e) {
+            console.error('[SongList] Kugou concept parse failed:', e);
+            if (asImport) {
+                if (window.showToast) window.showToast('error', '导入失败：' + e.message);
+                toggleExternalListModal(false);
+            } else {
+                listContainer.innerHTML = `<div class="text-center text-red-500 p-10">解析失败：${e.message}<br><span class="text-xs t-text-muted">请确认链接是酷狗概念版歌单分享链接</span></div>`;
+            }
+        }
+    }
+
+    // 导入模式：拉取普通音源歌单详情（仅第一页），拿到数据后交给 handleParsedDetail 保存为本地歌单
+    async function importDetailForMyList(input, source) {
+        if (window.showToast) window.showToast('info', '正在解析歌单...');
+        try {
+            const url = `${API_BASE}/songList/detail?source=${source}&id=${encodeURIComponent(input)}&page=1`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (!data || (!data.list && !data.info)) throw new Error('未获取到歌单数据');
+            const normalizedList = (data.list || []).map((song, idx) => {
+                if (!song.id || song.id === 'undefined') {
+                    song.id = song.songmid || song.songId || song.hash || song.copyrightId || song.mid || `imp_${idx}`;
+                }
+                if (!song.source) song.source = source;
+                return song;
+            });
+            if (!normalizedList.length) throw new Error('歌单为空或无法解析');
+            handleParsedDetail(data.info || { name: '导入的歌单' }, normalizedList, source);
+        } catch (e) {
+            console.error('[SongList] import detail failed:', e);
+            if (window.showToast) window.showToast('error', '导入失败：' + e.message);
+            toggleExternalListModal(false);
+        }
+    }
+
+    // --- Rendering ---
+    function renderTags() {
+        const container = document.getElementById('tag-container');
+        if (!container) return;
+        let html = '';
+        // Default All Tag
+        html += `<div class="mb-6">
+            <h4 class="text-xs font-bold t-text-muted uppercase tracking-wider mb-3">默认</h4>
+            <div class="flex flex-wrap gap-2">
+                <button onclick="window.SongListManager.selectTag('', '全部分类')" 
+                    class="px-3 py-1.5 rounded-lg text-sm transition-all ${currentState.tagId === '' ? 'active-option' : 't-bg-main hover:t-bg-track'}">全部分类</button>
+            </div>
+        </div>`;
+
+        // Hot Tags
+        if (currentState.hotTags.length > 0) {
+            html += `<div class="mb-6">
+                <h4 class="text-xs font-bold t-text-muted uppercase tracking-wider mb-3">热门标签</h4>
+                <div class="flex flex-wrap gap-2">
+                    ${currentState.hotTags.map(tag => `
+                        <button onclick="window.SongListManager.selectTag('${tag.id}', '${tag.name}')" 
+                            class="px-3 py-1.5 rounded-lg text-sm transition-all ${currentState.tagId === tag.id ? 'active-option' : 't-bg-main hover:t-bg-track'}">${tag.name}</button>
+                    `).join('')}
+                </div>
+            </div>`;
+        }
+
+        // All Categories
+        currentState.tags.forEach(cat => {
+            html += `<div class="mb-6">
+                <h4 class="text-xs font-bold t-text-muted uppercase tracking-wider mb-3">${cat.name}</h4>
+                <div class="flex flex-wrap gap-2">
+                    ${cat.list.map(tag => `
+                        <button onclick="window.SongListManager.selectTag('${tag.id}', '${tag.name}')" 
+                            class="px-3 py-1.5 rounded-lg text-sm transition-all ${currentState.tagId === tag.id ? 'active-option' : 't-bg-main hover:t-bg-track'}">${tag.name}</button>
+                    `).join('')}
+                </div>
+            </div>`;
+        });
+
+        container.innerHTML = html;
+    }
+
+    function renderList() {
+        const container = document.getElementById('songlist-container');
+        if (currentState.list.length === 0) {
+            container.innerHTML = '<div class="col-span-full py-20 text-center t-text-muted">暂无数据</div>';
+            return;
+        }
+
+        container.innerHTML = currentState.list.map(item => `
+            <div class="group cursor-pointer" onclick="window.SongListManager.openDetail('${item.id}', '${item.source || currentState.source}')">
+                <div class="relative aspect-square overflow-hidden rounded-2xl shadow-md transition-all group-hover:shadow-xl group-hover:-translate-y-1">
+                    <img data-src="${item.img || '/_player/assets/logo.svg'}" src="/_player/assets/logo.svg"
+                         class="lazy-image w-full h-full object-cover dynamic-logo is-placeholder" 
+                         onerror="this.src='/_player/assets/logo.svg'; this.classList.add('is-placeholder');">
+                    <div class="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                        <div class="w-12 h-12 bg-emerald-500 rounded-full flex items-center justify-center text-white shadow-lg transform scale-50 group-hover:scale-100 transition-transform duration-300">
+                            <i class="fas fa-play ml-1"></i>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-3">
+                    <h3 class="text-sm font-bold t-text-main line-clamp-2 leading-snug group-hover:text-emerald-500 transition-colors" title="${item.name}">${item.name}</h3>
+                    ${item.author ? `<p class="text-xs t-text-muted mt-1.5 truncate">${item.author}</p>` : ''}
+                    ${item.time ? `<p class="text-[11px] text-gray-400 mt-0.5 truncate">${item.time}</p>` : ''}
+                    <div class="flex items-center gap-3 mt-1.5 text-[11px] text-gray-400 font-medium">
+                        ${item.total ? `<span><i class="fas fa-music text-[10px] mr-1"></i>${item.total}</span>` : ''}
+                        ${(item.play_count || item.playCount) ? `<span><i class="fas fa-headphones text-[10px] mr-1"></i>${item.play_count || formatPlayCount(item.playCount)}</span>` : ''}
+                    </div>
+                </div>
+            </div>
+        `).join('');
+
+        // Trigger Lazy Load
+        if (typeof window.lazyLoadImages === 'function') {
+            window.lazyLoadImages();
+        }
+    }
+
+    function renderSortTabs() {
+        const container = document.getElementById('songlist-sort-container');
+        if (!container) return;
+        const options = currentState.sortList;
+
+        if (options.length === 0) { container.innerHTML = ''; return; }
+
+        // If current sortId is not in options, reset to first option
+        if (!options.some(opt => String(opt.id) === String(currentState.sortId))) {
+            currentState.sortId = options[0].id;
+        }
+
+        container.innerHTML = options.map(opt => `
+            <button onclick="window.SongListManager.changeSort('${opt.id}')" 
+                id="sort-${opt.id}"
+                class="px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap flex-shrink-0 ${String(currentState.sortId) === String(opt.id) ? 'active-option' : 't-text-muted hover:t-bg-main'}">${opt.name}</button>
+        `).join('');
+    }
+
+    function renderDetail() {
+        const info = detailState.info;
+        if (!info) return;
+
+        const listContainer = document.getElementById('sl-detail-list');
+
+        // Sync with global viewingPlaylist
+        window.viewingPlaylist = detailState.list;
+
+        const nameEl = document.getElementById('sl-detail-name');
+        if (nameEl) {
+            nameEl.innerHTML = window.createMarqueeHtml ? window.createMarqueeHtml(info.name) : info.name;
+        }
+
+        const titleEl = document.getElementById('sl-detail-title');
+        if (titleEl) {
+            titleEl.innerHTML = window.createMarqueeHtml ? window.createMarqueeHtml(info.name) : info.name;
+        }
+
+        if (window.setImg) window.setImg('sl-detail-cover', info.img || info.cover || '/_player/assets/logo.svg');
+        else document.getElementById('sl-detail-cover').src = info.img || info.cover || '/_player/assets/logo.svg';
+
+        const authorEl = document.getElementById('sl-detail-author');
+        if (authorEl) {
+            authorEl.innerHTML = window.createMarqueeHtml ? window.createMarqueeHtml(info.author || '', 'text-emerald-500 font-medium') : (info.author || '');
+        }
+
+        // Render stats (time, song count, play count)
+        const statsHtml = [];
+        const totalSongs = detailState.total || info.total || detailState.list.length;
+        statsHtml.push(`<span><i class="fas fa-music text-[10px] mr-1"></i>${totalSongs} 首歌曲</span>`);
+
+        if (info.play_count || info.playCount) {
+            statsHtml.push(`<span><i class="fas fa-headphones text-[10px] mr-1"></i>${info.play_count || formatPlayCount(info.playCount)}</span>`);
+        }
+        if (info.time) {
+            statsHtml.push(`<span><i class="far fa-calendar text-[10px] mr-1"></i>${info.time}</span>`);
+        }
+
+        const statsEl = document.getElementById('sl-detail-stats');
+        if (statsEl) {
+            statsEl.innerHTML = statsHtml.join('');
+        }
+
+        // Hide the original count element as we merged it into stats
+        const countEl = document.getElementById('sl-detail-count');
+        if (countEl) countEl.style.display = 'none';
+
+        document.getElementById('sl-detail-subtitle').innerText = `${info.author ? info.author + ' · ' : ''}${totalSongs} 首`;
+
+        const descEl = document.getElementById('sl-detail-desc');
+        const descBtn = document.getElementById('sl-detail-desc-btn');
+        descEl.innerText = info.desc || '暂无介绍';
+
+        // Reset description styles
+        descEl.classList.add('line-clamp-3', 'md:line-clamp-4');
+        descEl.dataset.expanded = 'false';
+        if (descBtn) {
+            descBtn.innerHTML = '展开全部 <i class="fas fa-chevron-down text-[10px] ml-0.5"></i>';
+            descBtn.classList.add('hidden');
+
+            // Wait for next frame to check if text overflows
+            requestAnimationFrame(() => {
+                // If scrollHeight is greater than clientHeight, it means it is truncated
+                if (descEl.scrollHeight > descEl.clientHeight) {
+                    descBtn.classList.remove('hidden');
+                }
+            });
+        }
+
+        // --- Unified Search & Filtering Logic ---
+        const displayList = window.ListSearch.getDisplayList(detailState.list);
+
+        listContainer.innerHTML = displayList.map((obj, displayIdx) => {
+            const song = obj.item;
+            const index = obj.originalIndex;
+            const isSelected = window.selectedItems.has(String(song.id));
+            const isMatched = window.ListSearch.isMatched(index);
+            const isCurrentMatch = window.ListSearch.isCurrentMatch(index);
+
+            // Highlight Logic: 
+            // - Current Match: Strong border and subtle background
+            // - Matched: Subtle background
+            // - Selected: Theme background (will be defined in CSS)
+            let rowClass = 'grid grid-cols-12 gap-2 md:gap-3 p-3 rounded-xl hover:t-bg-panel group transition-colors cursor-pointer ';
+            if (isCurrentMatch) rowClass += 'search-current ';
+            else if (isMatched) rowClass += 'search-match ';
+            if (isSelected) rowClass += 'row-selected ring-1 ring-emerald-500/30 ';
+
+            return `
+            <div id="sl-row-${index}" class="${rowClass}" data-song-id="${String(song.id)}" 
+                 onclick="window.SongListManager.handleRowClick(${index})">
+                <div class="col-span-1 sm:col-span-1 text-center text-gray-400 font-mono text-xs flex items-center justify-center">
+                    ${window.batchMode ? `
+                        <input type="checkbox" 
+                               class="batch-checkbox w-4 h-4 text-emerald-600 rounded" 
+                               data-song-id="${String(song.id)}"
+                               ${isSelected ? 'checked' : ''}
+                               onclick="event.stopPropagation(); handleBatchSelect('${String(song.id)}', this.checked);">
+                    ` : index + 1}
+                </div>
+                <!-- Actions (前置到歌曲前面；固定 2 格，避免窗口缩小时被挤压) -->
+                <div class="col-span-2 md:col-span-2 flex items-center justify-start gap-1 opacity-100 transition-opacity flex-nowrap">
+                    <button class="p-1.5 flex-shrink-0 hover:bg-amber-50 rounded-lg text-amber-600 transition-colors" 
+                            title="下一首播放" 
+                            onclick="event.stopPropagation(); playNextAdd(${JSON.stringify(song).replace(/"/g, '&quot;')})">
+                        <i class="fas fa-plus w-3.5 h-3.5"></i>
+                    </button>
+                    <button class="p-1.5 flex-shrink-0 hover:bg-blue-50 rounded-lg text-blue-600 transition-colors" 
+                            title="下载" 
+                            onclick="event.stopPropagation(); downloadSong(${JSON.stringify(song).replace(/"/g, '&quot;')})">
+                        <i class="fas fa-download w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+                <!-- Title & Info -->
+                <div class="col-span-9 sm:col-span-9 md:col-span-4 lg:col-span-4 flex items-center gap-3 min-w-0">
+                    <div class="w-10 h-10 md:w-12 md:h-12 flex-shrink-0 relative rounded-lg overflow-hidden shadow-sm border t-border-main group-hover:shadow-md transition-all group-hover:scale-105 duration-300">
+                        <img src="${window.getImgUrl ? window.getImgUrl(song) : (song.img || song.albumImg || '/_player/assets/logo.svg')}"
+                             class="w-full h-full object-cover dynamic-logo" 
+                             onerror="this.src='/_player/assets/logo.svg'; this.classList.add('is-placeholder');">
+                        <div class="absolute inset-0 bg-black/20 hidden group-hover:flex items-center justify-center transition-all">
+                            <i class="fas fa-play text-white text-xs"></i>
+                        </div>
+                    </div>
+                    <div class="min-w-0 flex-1 flex flex-col justify-center overflow-hidden">
+                        <div class="font-bold text-sm t-text-main group-hover:text-emerald-500 transition-colors">
+                            ${window.createMarqueeHtml ? window.createMarqueeHtml(song.name) : `<span class="truncate">${song.name}</span>`}
+                        </div>
+                        <div class="flex items-center gap-1 mt-0.5 overflow-hidden">
+                             ${window.getSourceTag ? window.getSourceTag(song.source || detailState.source) : ''}
+                             ${window.getQualityTags ? window.getQualityTags(song) : ''}
+                             <div class="md:hidden flex-1 min-w-0">
+                                ${window.createMarqueeHtml ? window.createMarqueeHtml(song.singer, 'text-[10px] t-text-muted') : `<span class="text-[10px] t-text-muted truncate">${song.singer}</span>`}
+                             </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- Artist -->
+                <div class="hidden md:flex md:col-span-3 lg:col-span-2 items-center text-xs t-text-muted overflow-hidden">
+                    ${window.createMarqueeHtml ? window.createMarqueeHtml(song.singer) : `<span class="truncate">${song.singer}</span>`}
+                </div>
+                <!-- Album -->
+                <div class="hidden lg:flex lg:col-span-2 items-center text-xs t-text-muted truncate">
+                    ${song.albumName || '--'}
+                </div>
+                <!-- Duration -->
+                <div class="hidden md:flex md:col-span-2 lg:col-span-1 items-center justify-end text-xs font-mono t-text-muted">
+                    ${song.interval || '--:--'}
+                </div>
+            </div>
+        `}).join('');
+
+        // Trigger Lazy Load
+        if (typeof window.lazyLoadImages === 'function') {
+            window.lazyLoadImages();
+        }
+        if (typeof window.applyMarqueeChecks === 'function') {
+            window.applyMarqueeChecks();
+        }
+        // 同步收藏红心状态
+        if (typeof window.updateCollectHeart === 'function') {
+            window.updateCollectHeart();
+        }
+    }
+
+    function updatePaginationUI() {
+        const isAll = currentState.source === 'all';
+        const totalPages = isAll ? 1 : Math.max(1, Math.ceil((currentState.total || 0) / (currentState.limit || 30)));
+        const info = document.getElementById('songlist-page-info');
+        const first = document.getElementById('btn-songlist-first');
+        const prev = document.getElementById('btn-songlist-prev');
+        const next = document.getElementById('btn-songlist-next');
+        const last = document.getElementById('btn-songlist-last');
+        if (info) info.innerText = isAll ? `全部平台 · ${(currentState.list || []).length} 个歌单` : `第 ${currentState.page} / ${totalPages} 页`;
+        if (first) first.disabled = currentState.page <= 1;
+        if (prev) prev.disabled = currentState.page <= 1;
+        if (next) next.disabled = currentState.page >= totalPages;
+        if (last) last.disabled = currentState.page >= totalPages;
+    }
+
+    // --- Public Methods ---
+
+    return {
+        init,
+        selectTag: function (id, name) {
+            currentState.tagId = id;
+            currentState.tagName = name;
+            document.getElementById('current-tag-name').innerText = name;
+            toggleTagSelector(false);
+            loadList(1);
+        },
+        changeSource: async function () {
+            currentState.source = document.getElementById('songlist-source').value;
+
+            // 保存到缓存
+            localStorage.setItem('songlist-source-v2', currentState.source);
+
+            currentState.tagId = '';
+            currentState.tagName = '全部分类';
+            document.getElementById('current-tag-name').innerText = '全部分类';
+            currentState.tags = [];
+            currentState.sortList = [];
+            currentState.sortId = '';
+            renderSortTabs();
+            await loadTags();
+            loadList(1);
+        },
+        changeSort: function (sort) {
+            currentState.sortId = sort;
+            renderSortTabs();
+            loadList(1);
+        },
+        changePage: function (delta) {
+            const next = currentState.page + delta;
+            if (next < 1) return;
+            loadList(next);
+            document.getElementById('songlist-grid').scrollTo({ top: 0, behavior: 'smooth' });
+        },
+        goToPage: function (page) {
+            const totalPages = Math.max(1, Math.ceil((currentState.total || 0) / (currentState.limit || 30)));
+            const next = Math.min(totalPages, Math.max(1, Number(page) || 1));
+            if (next === currentState.page) return;
+            loadList(next);
+            document.getElementById('songlist-grid').scrollTo({ top: 0, behavior: 'smooth' });
+        },
+        goToLastPage: function () {
+            const totalPages = Math.max(1, Math.ceil((currentState.total || 0) / (currentState.limit || 30)));
+            this.goToPage(totalPages);
+        },
+        openDetail: function (id, source) {
+            if (window.ListSearch) window.ListSearch.resetState();
+            loadDetail(id, source);
+        },
+        closeDetail: function () {
+            const detailView = document.getElementById('songlist-detail-view');
+            detailView.classList.add('translate-x-full');
+            setTimeout(() => detailView.classList.add('hidden'), 300);
+        },
+        toggleTagSelector,
+        playSong: function (index) {
+            const song = detailState.list[index];
+            if (song && typeof window.updatePlaylist === 'function') {
+                const listWithSource = detailState.list.map(s => ({ ...s, source: detailState.source }));
+                const playback = window.WebPlayerState.buildSingleTrackPlayback(
+                    listWithSource,
+                    index,
+                    settings.switchPlaylistOnSongListPlay !== false
+                );
+                window.updatePlaylist(playback.list, playback.index, 'songlist', true);
+            }
+        },
+        playAll: function () {
+            if (detailState.list.length === 0) return;
+            if (typeof window.updatePlaylist === 'function') {
+                const listWithSource = detailState.list.map(s => ({ ...s, source: detailState.source }));
+                // 播放全部：不加入默认列表 (shouldAddToDefault = false)
+                window.updatePlaylist(listWithSource, 0, 'songlist', false);
+                this.closeDetail();
+            }
+        },
+        search: async function () {
+            const text = document.getElementById('songlist-search-input').value.trim();
+            if (!text) {
+                loadList(1);
+                return;
+            }
+
+            const container = document.getElementById('songlist-container');
+            container.innerHTML = '<div class="col-span-full py-20 text-center t-text-muted"><i class="fas fa-spinner fa-spin text-4xl mb-4 text-emerald-500"></i><p>正在搜索歌单...</p></div>';
+
+            try {
+                let list = [];
+                if (currentState.source === 'all') {
+                    // 全部平台：并行搜索各平台并合并（后端不认识 source=all）
+                    const allSources = ['tx', 'wy', 'kg', 'kw', 'mg'];
+                    const results = await Promise.all(allSources.map(s =>
+                        fetch(`${API_BASE}/songList/search?source=${s}&text=${encodeURIComponent(text)}&page=1`)
+                            .then(r => r.json())
+                            .then(d => (d.list || []).map(it => ({ ...it, source: s })))
+                            .catch(() => [])
+                    ));
+                    list = results.flat();
+                } else {
+                    const url = `${API_BASE}/songList/search?source=${currentState.source}&text=${encodeURIComponent(text)}&page=1`;
+                    const res = await fetch(url);
+                    const data = await res.json();
+                    list = data.list || [];
+                }
+                currentState.list = list;
+                currentState.total = list.length;
+                renderList();
+                document.getElementById('songlist-pagination').classList.add('hidden');
+            } catch (e) {
+                console.error('[SongList] Search failed:', e);
+                container.innerHTML = `<div class="col-span-full py-20 text-center text-red-500">搜索失败: ${e.message}</div>`;
+            }
+        },
+        handleRowClick: function (index) {
+            if (window.batchMode) {
+                const song = detailState.list[index];
+                const id = String(song.id);
+                const isChecked = !window.selectedItems.has(id);
+                window.handleBatchSelect(id, isChecked);
+            } else {
+                this.playSong(index);
+            }
+        },
+        renderDetail: renderDetail,
+        openExternalListModal: function () {
+            setImportMode(false);
+            toggleExternalListModal(true);
+        },
+        // 从「我创建的歌单」链接入口打开：切换到"导入到我的歌单"模式
+        openImportToMyList: function () {
+            setImportMode(true);
+            toggleExternalListModal(true);
+        },
+        closeExternalListModal: function () {
+            toggleExternalListModal(false);
+        },
+        handleOpenExternalList: function () {
+            const source = document.getElementById('external-list-source').value;
+            let input = document.getElementById('external-list-input').value.trim();
+            if (!input) {
+                if (window.showToast) window.showToast('info', '请输入歌单链接或 ID');
+                return;
+            }
+            // 多链接：按链接顺序合并成一个歌单（仅导入模式）
+            if (importToMyListMode) {
+                const manyLinks = splitImportLinks(input);
+                if (manyLinks.length > 1) {
+                    this.closeExternalListModal();
+                    document.getElementById('external-list-input').value = '';
+                    importMultiplePlaylists(manyLinks, source);
+                    return;
+                }
+            }
+            // 酷狗新版 gcid 链接：只能读前 10 首预览，直接明确提示
+            if (source === 'kg' && /gcid_/i.test(input)) {
+                if (window.showToast) window.showToast('error', '这是酷狗新版歌单链接，只能读取前 10 首预览，无法导入完整歌单。请在酷狗 App 内打开该歌单 → 右上角分享 → 复制链接，用生成的短链接导入。');
+                return;
+            }
+            // 酷狗概念版链接由本地客户端解析（后端 SDK 不支持 collection 格式）
+            if (source === 'kg' && isKugouConceptLink(input)) {
+                this.closeExternalListModal();
+                document.getElementById('external-list-input').value = '';
+                openKugouConceptList(input, source);
+                return;
+            }
+            // 酷狗正式版：纯数字 ID / 正式版链接 → 转成后端要求的 id_xxx
+            if (source === 'kg') {
+                const formalId = parseKugouFormalId(input);
+                if (formalId) input = formalId;
+            }
+            // 导入模式：拉取详情后直接保存为本地歌单，不打开详情抽屉
+            if (importToMyListMode) {
+                importDetailForMyList(input, source);
+                return;
+            }
+            this.openDetail(input, source);
+            this.closeExternalListModal();
+            // Clear input for next time
+            document.getElementById('external-list-input').value = '';
+        },
+        getCurrentDetail: function () {
+            return {
+                id: detailState.id,
+                source: detailState.source,
+                info: detailState.info,
+                list: detailState.list
+            };
+        },
+        onExternalSourceChange: function () {
+            const source = document.getElementById('external-list-source').value;
+            const entry = document.getElementById('tx-user-playlist-entry');
+            if (source === 'tx') {
+                entry.classList.remove('hidden');
+            } else {
+                entry.classList.add('hidden');
+            }
+        },
+        openQQInputModal: function () {
+            toggleQQInputModal(true);
+        },
+        closeQQInputModal: function () {
+            toggleQQInputModal(false);
+            document.getElementById('qq-input-field').value = '';
+        },
+        handleQQSubmit: async function () {
+            const uid = document.getElementById('qq-input-field').value.trim();
+            if (!uid) {
+                if (window.showToast) window.showToast('info', '请输入 QQ 号');
+                return;
+            }
+            this.closeQQInputModal();
+            this.closeExternalListModal();
+
+            toggleUserPlaylistModal(true);
+            const container = document.getElementById('user-playlist-container');
+            const title = document.getElementById('user-playlist-title');
+            const subtitle = document.getElementById('user-playlist-subtitle');
+            const avatarImg = document.getElementById('user-playlist-avatar');
+
+            title.innerText = '拉取 QQ 歌单';
+            subtitle.innerText = `正在拉取用户 ${uid} 的歌单...`;
+            avatarImg.classList.add('hidden');
+            container.innerHTML = '<div class="flex items-center justify-center py-20"><i class="fas fa-spinner fa-spin text-4xl text-emerald-500"></i></div>';
+
+            try {
+                const res = await fetch(`${API_BASE}/songList/userPlaylist?source=tx&uid=${uid}`);
+                const data = await res.json();
+
+                if (data.error) throw new Error(data.error);
+
+                title.innerText = `${data.nickname || uid} 的歌单`;
+                subtitle.innerText = `共发现 ${data.list.length} 个歌单`;
+
+                if (data.avatar) {
+                    avatarImg.src = data.avatar;
+                    avatarImg.classList.remove('hidden');
+                }
+
+                if (data.list.length === 0) {
+                    container.innerHTML = '<div class="text-center py-10 t-text-muted">未找到公开歌单</div>';
+                    return;
+                }
+
+                container.innerHTML = data.list.map(item => `
+                    <div class="flex items-center gap-4 p-3 rounded-xl hover:t-bg-main transition-all cursor-pointer group" 
+                         onclick="window.SongListManager.selectUserPlaylist('${item.id}')">
+                        <div class="relative flex-shrink-0">
+                            <img src="${item.img || '/_player/assets/logo.svg'}" class="w-12 h-12 rounded-lg object-cover shadow-sm group-hover:scale-105 transition-transform">
+                        </div>
+                        <div class="flex-1 min-w-0">
+                            <h4 class="text-sm font-bold t-text-main truncate">${item.name}</h4>
+                            <p class="text-xs t-text-muted mt-1 uppercase tracking-tighter">
+                                ${item.total || 0} 首 · ${item.play_count || 0} 次播放 · <span class="text-emerald-500/80">tid:${item.id}</span>
+                            </p>
+                        </div>
+                        <i class="fas fa-chevron-right text-gray-300 text-xs transition-transform group-hover:translate-x-1"></i>
+                    </div>
+                `).join('');
+            } catch (e) {
+                console.error('[UserPlaylist] Load failed:', e);
+                container.innerHTML = `<div class="text-center py-10 text-red-500">加载失败: ${e.message}</div>`;
+                subtitle.innerText = '加载失败';
+            }
+        },
+        selectUserPlaylist: function (id) {
+            this.openDetail(id, 'tx');
+            this.closeUserPlaylistModal();
+        },
+        closeUserPlaylistModal: function () {
+            toggleUserPlaylistModal(false);
+        }
+    };
+})();
+
+// Global proxies for HTML onclick attributes
+function toggleTagSelector() { window.SongListManager.toggleTagSelector(); }
+function changeSongListSource() { window.SongListManager.changeSource(); }
+function changeSongListSort(sort) { window.SongListManager.changeSort(sort); }
+function changeSongListPage(delta) { window.SongListManager.changePage(delta); }
+function goToSongListPage(page) { window.SongListManager.goToPage(page); }
+function goToSongListLastPage() { window.SongListManager.goToLastPage(); }
+function closeSongListDetail() { window.SongListManager.closeDetail(); }
+function playAllInSongList() { window.SongListManager.playAll(); }
+function handleSongListSearchKeyPress(e) { if (e.key === 'Enter') window.SongListManager.search(); }
+function openExternalListModal() { window.SongListManager.openExternalListModal(); }
+function openImportLinkToMyList() { window.SongListManager.openImportToMyList(); }
+function closeExternalListModal() { window.SongListManager.closeExternalListModal(); }
+function handleOpenExternalList() { window.SongListManager.handleOpenExternalList(); }
+function onExternalSourceChange() { window.SongListManager.onExternalSourceChange(); }
+function openQQInputModal() { window.SongListManager.openQQInputModal(); }
+function closeQQInputModal() { window.SongListManager.closeQQInputModal(); }
+function handleQQSubmit() { window.SongListManager.handleQQSubmit(); }
+function closeUserPlaylistModal() { window.SongListManager.closeUserPlaylistModal(); }
+
+function toggleSongListDesc() {
+    const descEl = document.getElementById('sl-detail-desc');
+    const descBtn = document.getElementById('sl-detail-desc-btn');
+    if (!descEl || !descBtn) return;
+
+    const isExpanded = descEl.dataset.expanded === 'true';
+    if (isExpanded) {
+        descEl.classList.add('line-clamp-3', 'md:line-clamp-4');
+        descEl.dataset.expanded = 'false';
+        descBtn.innerHTML = '展开全部 <i class="fas fa-chevron-down text-[10px] ml-0.5"></i>';
+    } else {
+        descEl.classList.remove('line-clamp-3', 'md:line-clamp-4');
+        descEl.dataset.expanded = 'true';
+        descBtn.innerHTML = '收起 <i class="fas fa-chevron-up text-[10px] ml-0.5"></i>';
+    }
+}
+
+// Helper for formatting large numbers
+function formatPlayCount(count) {
+    if (!count) return '0';
+    if (count > 100000000) return (count / 100000000).toFixed(1) + '亿';
+    if (count > 10000) return (count / 10000).toFixed(1) + '万';
+    return count;
+}
+
+/**
+ * Toggle the visibility of the song list detail header (cover, description, etc.)
+ * to allow more space for the song list itself.
+ */
+function toggleSlDetailHeader() {
+    const header = document.getElementById('sl-detail-header');
+    const icon = document.getElementById('sl-detail-collapse-icon');
+    if (!header || !icon) return;
+
+    const isCollapsed = header.classList.contains('is-collapsed');
+
+    if (isCollapsed) {
+        // Restore
+        header.classList.remove('is-collapsed', 'max-h-0', 'opacity-0', 'py-0', 'border-b-0', 'pointer-events-none');
+        header.classList.add('max-h-[1000px]', 'p-4', 'md:p-6', 'border-b');
+        icon.style.transform = 'rotate(0deg)';
+    } else {
+        // Collapse
+        header.classList.remove('max-h-[1000px]', 'p-4', 'md:p-6', 'border-b');
+        header.classList.add('is-collapsed', 'max-h-0', 'opacity-0', 'py-0', 'border-b-0', 'pointer-events-none');
+        icon.style.transform = 'rotate(180deg)';
+    }
+}

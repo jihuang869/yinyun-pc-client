@@ -1,0 +1,125 @@
+name: Build and Release PC Client
+
+# 打 v* tag 自动构建 Windows 客户端并发布 Release
+# 前端 wwwroot 一并打包；config.json / webview-data / cover-cache 不进包，
+# 保证每台电脑首次解压后各自的 NAS 地址与登录态独立。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号（如 v1.0.1）；手动触发时用
+        required: false
+        type: string
+
+concurrency:
+  group: release-pc-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          elif [[ -n "$INPUT_VERSION" ]]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="v$(date +%Y.%m.%d)-manual"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "构建版本: $VERSION"
+
+      - name: Publish (framework-dependent, win-x64)
+        shell: pwsh
+        run: |
+          # 版本号去掉 tag 的 v 前缀；.NET 的 Version 不接受 v 开头和 -manual 后缀
+          $raw = "${{ steps.ver.outputs.version }}"
+          $num = $raw.TrimStart('v') -replace '[^0-9.].*$',''
+          if (-not $num) { $num = "1.0.0" }
+          $asm = "$num.0"
+          if ($asm -match '^(\d+\.\d+\.\d+)\.\d+\.\d+') { $asm = "$($Matches[1]).0" }
+          dotnet publish -c Release -r win-x64 --self-contained false `
+            -o "build\publish" `
+            -p:Version=$num `
+            -p:AssemblyVersion=$asm `
+            -p:FileVersion=$asm
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败" }
+
+      - name: Copy wwwroot and app files
+        shell: pwsh
+        run: |
+          # dotnet publish 已把 wwwroot 内容带进发布目录（csproj 里 CopyToOutputDirectory）
+          # 这里再做保险：确保 wwwroot 存在
+          if (-not (Test-Path "build\publish\wwwroot")) {
+            throw "发布目录缺少 wwwroot，请检查 csproj 的 Content 配置"
+          }
+          # 打包时剔除每台电脑各自的配置与缓存
+          Remove-Item -Recurse -Force "build\publish\webview-data" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "build\publish\cover-cache" -ErrorAction SilentlyContinue
+          Remove-Item -Force "build\publish\config.json" -ErrorAction SilentlyContinue
+          Remove-Item -Force "build\publish\*.pdb" -ErrorAction SilentlyContinue
+          Get-ChildItem "build\publish" | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Create zip
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $zip = "YinyunClient-$env:VERSION-win-x64.zip"
+          Compress-Archive -Path "build\publish\*" -DestinationPath "build\$zip" -CompressionLevel Optimal
+          "ZIP_PATH=build\$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-Item "build\$zip" | Select-Object Name, Length | Format-List
+
+      - name: Generate release notes
+        shell: bash
+        run: |
+          cat > build/RELEASE_NOTES.md <<'EOF'
+          ## 音云 PC 客户端 ${{ steps.ver.outputs.version }}
+
+          自动构建发布。解压 `YinyunClient-*.zip` 到任意目录，双击 `YinyunClient.exe` 即可。
+
+          - 首次运行会在 exe 同级生成 `config.json`，请把 `ServerUrl` 改成你的音云服务端地址（示例 `http://192.168.1.100:9527`）。
+          - `webview-data` / `cover-cache` 会在运行时自动生成，无需携带。
+          - 客户端内「关于 → 检查版本更新」会自动检查并升级。
+          EOF
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $tag = $env:VERSION
+          $asset = $env:ZIP_NAME
+          $title = "音云 PC 客户端 $tag"
+          $notes = "build\RELEASE_NOTES.md"
+          $existing = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "build\$asset" --clobber
+            gh release edit $tag --title $title --notes-file $notes --latest
+          } else {
+            gh release create $tag "build\$asset" --title $title --notes-file $notes --latest
+          }
+          if ($LASTEXITCODE -ne 0) { throw "发布 Release 失败" }
+          gh release view $tag --json tagName,assets
