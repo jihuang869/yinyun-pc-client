@@ -318,6 +318,26 @@ public partial class MainForm : Form
                     Close();
                 }));
             };
+            // 配置变更生效：拉起新进程后退出当前进程
+            _server.RestartRequested += () =>
+            {
+                try
+                {
+                    var exe = Application.ExecutablePath;
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+                    {
+                        UseShellExecute = true,
+                        WorkingDirectory = AppContext.BaseDirectory
+                    });
+                }
+                catch { /* 拉起失败则不退，保证用户还能手动重启 */ return; }
+
+                BeginInvoke(new Action(() =>
+                {
+                    _reallyExit = true;
+                    Close();
+                }));
+            };
             _server.Start();
             _activePort = port;
 

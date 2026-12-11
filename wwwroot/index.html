@@ -173,13 +173,6 @@
                         </a>
                     </li>
                     <li>
-                        <a href="#" onclick="if(window.chrome&&window.chrome.webview){window.chrome.webview.postMessage('openClientSettings');}else{alert('请在客户端窗口内使用此功能');}return false;" id="tab-client-settings"
-                            class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
-                            <i class="fas fa-sliders-h w-6 text-center"></i>
-                            <span class="ml-3 font-medium">客户端设置</span>
-                        </a>
-                    </li>
-                    <li>
                         <a href="#" onclick="switchTab('about')" id="tab-about"
                             class="flex items-center px-6 py-3 t-text-muted hover:t-bg-main transition-colors duration-200">
                             <i class="fas fa-info-circle w-6 text-center"></i>
@@ -1520,6 +1513,69 @@
 
                         <!-- System Settings Panel -->
                         <div id="settings-panel-system" class="space-y-6 animate-fade-in">
+                            <!-- 客户端配置（原独立「客户端设置」窗口，已合并到这里） -->
+                            <div class="col-span-full pt-2 space-y-4">
+                                <h4 class="text-sm font-bold t-text-main flex items-center">
+                                    <i class="fas fa-sliders-h mr-2 text-emerald-500"></i> 客户端配置
+                                    <span class="setting-tooltip-trigger ml-1">
+                                        <i class="fas fa-question-circle"></i>
+                                        <span class="setting-tooltip-content">这些是本机客户端的设置，保存在程序目录下的 config.json</span>
+                                    </span>
+                                </h4>
+                                <div class="t-bg-panel rounded-xl border t-border-main p-5 hover:shadow-sm transition-shadow space-y-4">
+                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <!-- 应用名称 -->
+                                        <div class="flex flex-col gap-1.5">
+                                            <label class="text-xs font-bold t-text-muted">应用名称</label>
+                                            <input id="cfg-app-name" type="text" class="lm-select !w-full !py-2"
+                                                placeholder="音云音乐" />
+                                            <span class="text-[10px] t-text-muted">显示在窗口标题栏</span>
+                                        </div>
+                                        <!-- 本地端口 -->
+                                        <div class="flex flex-col gap-1.5">
+                                            <label class="text-xs font-bold t-text-muted">本地端口</label>
+                                            <input id="cfg-local-port" type="number" min="1" max="65535" class="lm-select !w-full !py-2"
+                                                placeholder="18795" />
+                                            <span class="text-[10px] t-text-muted">被占用会自动换，一般不用改</span>
+                                        </div>
+                                    </div>
+                                    <!-- 音云地址 -->
+                                    <div class="flex flex-col gap-1.5">
+                                        <label class="text-xs font-bold t-text-muted">音云地址</label>
+                                        <div class="flex gap-2">
+                                            <input id="cfg-server-url" type="text" class="lm-select flex-1 !py-2"
+                                                placeholder="http://192.168.1.100:9527" />
+                                            <button onclick="testClientConfig()" id="cfg-test-btn"
+                                                class="flex-shrink-0 px-4 py-2 bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold rounded-lg transition-all">
+                                                <i class="fas fa-plug mr-1"></i>测试连接
+                                            </button>
+                                        </div>
+                                        <span id="cfg-test-result" class="text-[10px] t-text-muted">NAS 上音云服务的地址，改完点测试确认能连上</span>
+                                    </div>
+                                    <!-- 两个开关 -->
+                                    <div class="flex flex-wrap gap-x-8 gap-y-2 pt-1">
+                                        <label class="flex items-center gap-2 cursor-pointer">
+                                            <input id="cfg-start-max" type="checkbox" class="w-4 h-4 accent-emerald-500" />
+                                            <span class="text-xs t-text-main">启动时窗口最大化</span>
+                                        </label>
+                                        <label class="flex items-center gap-2 cursor-pointer">
+                                            <input id="cfg-close-tray" type="checkbox" class="w-4 h-4 accent-emerald-500" />
+                                            <span class="text-xs t-text-main">关闭窗口时最小化到托盘</span>
+                                        </label>
+                                    </div>
+                                    <!-- 保存 -->
+                                    <div class="flex items-center gap-3 pt-1 border-t t-border-main">
+                                        <button onclick="saveClientConfig()" id="cfg-save-btn"
+                                            class="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-lg shadow transition-all">
+                                            <i class="fas fa-save mr-1"></i>保存配置
+                                        </button>
+                                        <button onclick="loadClientConfig()" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-600 text-xs font-bold rounded-lg transition-all">
+                                            <i class="fas fa-undo mr-1"></i>重新载入
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- 源与基础设置 -->
                             <div class="col-span-full pt-2 space-y-4">
                                 <h4 class="text-sm font-bold t-text-main flex items-center">

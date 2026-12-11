@@ -47,6 +47,94 @@ async function checkForUpdates() {
 }
 window.checkForUpdates = checkForUpdates;
 
+// ===== 客户端配置（原独立「客户端设置」窗口，已合并进 设置→系统）=====
+let _clientCfgLoaded = false;
+async function loadClientConfig() {
+    try {
+        const res = await fetch('/_cfg/get', { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const cfg = await res.json();
+        const el = (id) => document.getElementById(id);
+        if (el('cfg-app-name')) el('cfg-app-name').value = cfg.appName ?? '';
+        if (el('cfg-server-url')) el('cfg-server-url').value = cfg.serverUrl ?? '';
+        if (el('cfg-local-port')) el('cfg-local-port').value = cfg.localPort ?? 18795;
+        if (el('cfg-start-max')) el('cfg-start-max').checked = !!cfg.startMaximized;
+        if (el('cfg-close-tray')) el('cfg-close-tray').checked = !!cfg.closeToTray;
+        const hint = el('cfg-test-result');
+        if (hint) hint.textContent = 'NAS 上音云服务的地址，改完点测试确认能连上';
+        _clientCfgLoaded = true;
+    } catch (e) {
+        console.error('[Cfg] 读取配置失败:', e);
+        showError('读取客户端配置失败（可能不是通过客户端窗口打开）');
+    }
+}
+window.loadClientConfig = loadClientConfig;
+
+async function testClientConfig() {
+    const urlEl = document.getElementById('cfg-server-url');
+    const hint = document.getElementById('cfg-test-result');
+    const btn = document.getElementById('cfg-test-btn');
+    const url = (urlEl?.value || '').trim();
+    if (!url) { showError('请先填写音云地址'); return; }
+    if (hint) { hint.textContent = '正在测试…'; hint.className = 'text-[10px] text-sky-500'; }
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/_cfg/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serverUrl: url })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (hint) {
+            hint.textContent = data.message || (data.ok ? '✓ 连接成功' : '✗ 连不上');
+            hint.className = 'text-[10px] ' + (data.ok ? 'text-emerald-500' : 'text-red-500');
+        }
+    } catch (e) {
+        if (hint) { hint.textContent = '✗ 连不上：' + (e.message || e); hint.className = 'text-[10px] text-red-500'; }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+window.testClientConfig = testClientConfig;
+
+async function saveClientConfig() {
+    const el = (id) => document.getElementById(id);
+    const cfg = {
+        appName: (el('cfg-app-name')?.value || '').trim(),
+        serverUrl: (el('cfg-server-url')?.value || '').trim(),
+        localPort: parseInt(el('cfg-local-port')?.value, 10) || 18795,
+        startMaximized: !!el('cfg-start-max')?.checked,
+        closeToTray: !!el('cfg-close-tray')?.checked
+    };
+    if (!cfg.appName) { showError('应用名称不能为空'); return; }
+    if (!cfg.serverUrl) { showError('音云地址不能为空'); return; }
+    const btn = el('cfg-save-btn');
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('/_cfg/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(cfg)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+        showSuccess('配置已保存');
+        const ok = await showSelect('需要重启', '地址、端口等设置需要重启客户端才能生效。现在重启？', {
+            confirmText: '立即重启', cancelText: '稍后手动'
+        });
+        if (ok) {
+            showInfo('正在重启…');
+            await fetch('/_cfg/restart', { method: 'POST' }).catch(() => {});
+        }
+    } catch (e) {
+        console.error('[Cfg] 保存失败:', e);
+        showError('保存失败: ' + (e.message || e));
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+window.saveClientConfig = saveClientConfig;
+
 const API_BASE = '/api/v1/player/music';
 
 // 禁用浏览器默认右键菜单（输入框除外），让客户端更像原生应用
@@ -1155,6 +1243,8 @@ function switchTab(tabId) {
     if (tabId === 'settings') {
         if (typeof syncSettingsUI === 'function') syncSettingsUI();
         else if (typeof updateAdminUI === 'function') updateAdminUI();
+        // 客户端配置（本机 config.json）从本地接口读取
+        if (typeof loadClientConfig === 'function') loadClientConfig();
     }
 
     // Reset Sidebar Highlight
@@ -1334,6 +1424,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         })
         .catch(() => {});
+
+    // 预加载客户端配置到设置页（无法连接本地接口时会提示，不影响其它功能）
+    if (typeof loadClientConfig === 'function') loadClientConfig();
 
     // 恢复搜索来源缓存
     const cachedSearchSource = localStorage.getItem('search-source-v2');

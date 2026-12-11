@@ -18,8 +18,11 @@ internal sealed class LocalServer
     private readonly HttpClient _http;
     private readonly string _wwwRoot;
     private readonly string _nasBase;
+    private readonly string _appDir;
     private readonly UpdateChecker _updater;
     private CancellationTokenSource? _cts;
+    // 请求重启应用（地址/端口变化后需要重建本地服务）
+    public event Action? RestartRequested;
 
     // 更新相关：check 结果缓存 + 待应用的替换脚本路径
     private UpdateChecker.UpdateInfo? _pendingUpdate;
@@ -62,9 +65,9 @@ internal sealed class LocalServer
         _nasBase = nasBase.TrimEnd('/');
         Port = port;
 
-        // exe 所在目录（wwwRoot 的父目录），自更新解压替换就落在这里
-        var appDir = Directory.GetParent(_wwwRoot)?.FullName ?? AppContext.BaseDirectory;
-        _updater = new UpdateChecker("jihuang869/yinyun-pc-client", appDir);
+        // exe 所在目录（wwwRoot 的父目录），自更新解压替换、config.json 读写都落在这里
+        _appDir = Directory.GetParent(_wwwRoot)?.FullName ?? AppContext.BaseDirectory;
+        _updater = new UpdateChecker("jihuang869/yinyun-pc-client", _appDir);
         _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
 
         var handler = new HttpClientHandler
@@ -145,6 +148,13 @@ internal sealed class LocalServer
             if (path.StartsWith("/_update/", StringComparison.OrdinalIgnoreCase))
             {
                 await HandleUpdateAsync(ctx, path, token);
+                return;
+            }
+
+            // ---- 4.5) 客户端配置读写（本地 config.json）----
+            if (path.StartsWith("/_cfg/", StringComparison.OrdinalIgnoreCase))
+            {
+                await HandleConfigAsync(ctx, path, token);
                 return;
             }
 
@@ -260,6 +270,115 @@ internal sealed class LocalServer
         res.ContentLength64 = bytes.Length;
         res.Headers.Add("Cache-Control", "no-store");
         await res.OutputStream.WriteAsync(bytes, token);
+    }
+
+    /// <summary>
+    /// 客户端配置端点：
+    ///  GET  /_cfg/get  → 读取当前 config.json
+    ///  POST /_cfg/save → 保存配置（body 为 config.json 的 JSON）
+    ///  POST /_cfg/test → 探测音云地址连通性（body {serverUrl}）
+    /// </summary>
+    private async Task HandleConfigAsync(HttpListenerContext ctx, string path, CancellationToken token)
+    {
+        var res = ctx.Response;
+        try
+        {
+            if (path == "/_cfg/get" && ctx.Request.HttpMethod == "GET")
+            {
+                var cfg = AppConfig.Load(_appDir);
+                await WriteJsonAsync(res, JsonSerializer.Serialize(cfg), token);
+                return;
+            }
+
+            if (path == "/_cfg/save" && ctx.Request.HttpMethod == "POST")
+            {
+                var body = await ReadBodyAsync(ctx.Request, token);
+                var cfg = JsonSerializer.Deserialize<AppConfig>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (cfg == null || string.IsNullOrWhiteSpace(cfg.AppName) || string.IsNullOrWhiteSpace(cfg.ServerUrl))
+                {
+                    res.StatusCode = 400;
+                    await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = false, error = "应用名称和音云地址不能为空" }), token);
+                    return;
+                }
+                // 校验地址格式
+                if (!Uri.TryCreate(cfg.ServerUrl, UriKind.Absolute, out var uri) ||
+                    (uri.Scheme != "http" && uri.Scheme != "https"))
+                {
+                    res.StatusCode = 400;
+                    await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = false, error = "音云地址格式不对，应类似 http://192.168.1.100:9527" }), token);
+                    return;
+                }
+                if (cfg.LocalPort < 1 || cfg.LocalPort > 65535)
+                {
+                    res.StatusCode = 400;
+                    await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = false, error = "本地端口应在 1-65535 之间" }), token);
+                    return;
+                }
+                cfg.Save(_appDir);
+                await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = true, needRestart = true }), token);
+                return;
+            }
+
+            if (path == "/_cfg/restart" && ctx.Request.HttpMethod == "POST")
+            {
+                await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = true }), token);
+                _ = Task.Run(() =>
+                {
+                    Thread.Sleep(300); // 给响应留出发送时间
+                    RestartRequested?.Invoke();
+                }, token);
+                return;
+            }
+
+            if (path == "/_cfg/test" && ctx.Request.HttpMethod == "POST")
+            {
+                var body = await ReadBodyAsync(ctx.Request, token);
+                var payload = JsonSerializer.Deserialize<JsonElement>(body);
+                var serverUrl = payload.TryGetProperty("serverUrl", out var su) ? su.GetString() : null;
+                if (string.IsNullOrWhiteSpace(serverUrl) ||
+                    !Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) ||
+                    (uri.Scheme != "http" && uri.Scheme != "https"))
+                {
+                    await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = false, message = "地址格式不对" }), token);
+                    return;
+                }
+                try
+                {
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    cts.CancelAfter(TimeSpan.FromSeconds(8));
+                    using var probe = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                    var resp = await probe.GetAsync(serverUrl.TrimEnd('/') + "/", cts.Token);
+                    var code = (int)resp.StatusCode;
+                    var message = code < 500
+                        ? $"✓ 连接成功（HTTP {code}）"
+                        : $"⚠ 服务返回 HTTP {code}";
+                    await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = code < 500, message }), token);
+                }
+                catch (Exception ex)
+                {
+                    await WriteJsonAsync(res, JsonSerializer.Serialize(new
+                    {
+                        ok = false,
+                        message = "✗ 连不上：" + (ex.InnerException?.Message ?? ex.Message)
+                    }), token);
+                }
+                return;
+            }
+
+            res.StatusCode = 404;
+            await WriteJsonAsync(res, "{\"error\":\"unknown config endpoint\"}", token);
+        }
+        catch (Exception ex)
+        {
+            res.StatusCode = 500;
+            await WriteJsonAsync(res, JsonSerializer.Serialize(new { ok = false, error = ex.Message }), token);
+        }
+    }
+
+    private static async Task<string> ReadBodyAsync(HttpListenerRequest req, CancellationToken token)
+    {
+        using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
+        return await reader.ReadToEndAsync(token);
     }
 
     /// <summary>
